@@ -1,0 +1,41 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+
+void creeperFace() {
+
+  display.clearDisplay();
+
+  // Left eye
+  display.fillRect(37, 3, 18, 18, WHITE);
+
+  // Right eye
+  display.fillRect(73, 3, 18, 18, WHITE);
+
+  // Upper mouth
+  display.fillRect(55, 21, 18, 9, WHITE);
+
+  // Main mouth
+  display.fillRect(46, 30, 36, 18, WHITE);
+
+  // Bottom left mouth
+  display.fillRect(46, 48, 9, 13, WHITE);
+
+  // Bottom right mouth
+  display.fillRect(73, 48, 9, 13, WHITE);
+
+  display.display();
+}
+
+void setup() {
+
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+
+  creeperFace();
+}
+
+void loop() {
+
+}
