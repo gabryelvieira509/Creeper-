@@ -1,0 +1,790 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <math.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH,
+  SCREEN_HEIGHT,
+  &Wire,
+  OLED_RESET
+);
+
+// =========================================
+// BUTTON
+// =========================================
+
+
+
+  const int buttonPin = 10;
+
+
+bool lastButton = HIGH;
+bool stableButton = HIGH;
+
+unsigned long debounceStart = 0;
+const unsigned long DEBOUNCE_TIME = 30;
+
+// =========================================
+// ANIMATION SETTINGS
+// =========================================
+
+const unsigned long ANIMATION_TIME = 10000;
+const unsigned long TRANSITION_TIME = 500;
+const unsigned long FRAME_TIME = 20;
+
+const float ANIMATION_SPEED = 2.5;
+const float PI2 = 6.2831853;
+
+// =========================================
+// EXPLOSION SETTINGS
+// =========================================
+
+bool exploding = false;
+
+unsigned long explosionStart = 0;
+
+const unsigned long CHARGE_TIME = 1800;
+const unsigned long EXPLOSION_TIME = 400;
+const unsigned long PARTICLE_HOLD_TIME = 150;
+const unsigned long RESPAWN_TIME = 1100;
+
+// =========================================
+// ANIMATIONS
+// =========================================
+
+enum Animation {
+  IDLE,
+  LOOKING_AROUND,
+  SLEEPY,
+  CURIOUS,
+  HAPPY,
+  WINKING,
+  ANIMATION_COUNT
+};
+
+int currentAnimation = IDLE;
+
+unsigned long animationStart = 0;
+unsigned long lastFrame = 0;
+
+// =========================================
+// FACE STRUCTURE
+// =========================================
+
+struct Face {
+  float x;
+  float y;
+  float scale;
+  float leftEye;
+  float rightEye;
+  float leftEyeY;
+  float rightEyeY;
+};
+
+Face lastFace;
+Face explosionInitialFace;
+
+// Function declarations
+
+Face getFace(int animation, float t);
+Face blendFaces(Face a, Face b, float progress);
+void drawFace(Face face);
+void drawPart(Face face, float x, float y,
+              float w, float h);
+void drawExplosion(float progress);
+void updateExplosion(unsigned long now);
+
+// =========================================
+// SMOOTH MOVEMENT
+// =========================================
+
+float smooth(float t) {
+
+  t = constrain(t, 0.0f, 1.0f);
+
+  return t * t * (3.0f - 2.0f * t);
+}
+
+float mixValue(float a, float b, float t) {
+
+  return a + (b - a) * t;
+}
+
+float pulse(float t, float period, float duration) {
+
+  float phase = fmodf(t, period);
+
+  if (phase >= duration) {
+    return 0;
+  }
+
+  return sinf(PI * phase / duration);
+}
+
+// =========================================
+// SMOOTH ANIMATION TRANSITIONS
+// =========================================
+
+Face blendFaces(Face a, Face b, float progress) {
+
+  float t = smooth(progress);
+
+  Face result;
+
+  result.x = mixValue(a.x, b.x, t);
+  result.y = mixValue(a.y, b.y, t);
+  result.scale = mixValue(a.scale, b.scale, t);
+
+  result.leftEye =
+    mixValue(a.leftEye, b.leftEye, t);
+
+  result.rightEye =
+    mixValue(a.rightEye, b.rightEye, t);
+
+  result.leftEyeY =
+    mixValue(a.leftEyeY, b.leftEyeY, t);
+
+  result.rightEyeY =
+    mixValue(a.rightEyeY, b.rightEyeY, t);
+
+  return result;
+}
+
+// =========================================
+// NORMAL ANIMATIONS
+// =========================================
+
+Face getFace(int animation, float t) {
+
+  t = t * ANIMATION_SPEED;
+
+  Face face = {
+    0,
+    0,
+    1.0,
+    1.0,
+    1.0,
+    0,
+    0
+  };
+
+  switch (animation) {
+
+    // 1. IDLE
+
+    case IDLE: {
+
+      float blink = pulse(t + 2.0, 3.7, 0.40);
+
+      face.leftEye = 1.0 - blink * 0.90;
+      face.rightEye = face.leftEye;
+
+      face.y = sinf(t * PI2 / 4.0) * 1.5;
+
+      break;
+    }
+
+    // 2. LOOKING AROUND
+
+    case LOOKING_AROUND: {
+
+      face.x = sinf(t * PI2 / 6.0) * 18;
+      face.y = sinf(t * PI2 / 4.0) * 2;
+
+      float blink = pulse(t + 1.0, 4.0, 0.40);
+
+      face.leftEye = 1.0 - blink * 0.90;
+      face.rightEye = face.leftEye;
+
+      break;
+    }
+
+    // 3. SLEEPY
+
+    case SLEEPY: {
+
+      float breathing =
+        (1.0 - cosf(t * PI2 / 8.0)) / 2.0;
+
+      face.leftEye = 0.40 - breathing * 0.30;
+      face.rightEye = face.leftEye;
+
+      face.scale = 0.97;
+      face.y = breathing * 2;
+
+      break;
+    }
+
+    // 4. CURIOUS
+
+    case CURIOUS: {
+
+      float curiosity =
+        (1.0 - cosf(t * PI2 / 4.0)) / 2.0;
+
+      face.x = sinf(t * PI2 / 6.0) * 8;
+
+      face.leftEye = 1.0;
+      face.rightEye = 1.0 - curiosity * 0.55;
+
+      face.rightEyeY = -curiosity * 2;
+
+      break;
+    }
+
+    // 5. HAPPY
+
+    case HAPPY: {
+
+      float bounce =
+        (1.0 - cosf(t * PI2 / 1.5)) / 2.0;
+
+      face.leftEye = 0.35;
+      face.rightEye = 0.35;
+
+      face.y = -bounce * 3;
+
+      face.scale = 0.94 + bounce * 0.04;
+
+      face.x = sinf(t * PI2 / 3.0) * 5;
+
+      break;
+    }
+
+    // 6. WINKING
+
+    case WINKING: {
+
+      float leftWink = pulse(t, 4.0, 1.0);
+
+      float rightWink =
+        pulse(t + 2.0, 4.0, 1.0);
+
+      face.leftEye = 1.0 - leftWink * 0.90;
+
+      face.rightEye = 1.0 - rightWink * 0.90;
+
+      face.x = sinf(t * PI2 / 4.0) * 4;
+
+      break;
+    }
+  }
+
+  return face;
+}
+
+// =========================================
+// DRAW SCALED RECTANGLES
+// =========================================
+
+void drawPart(Face face, float x, float y,
+              float w, float h) {
+
+  int x1 = roundf(
+    64 + face.x + x * face.scale
+  );
+
+  int y1 = roundf(
+    32 + face.y + y * face.scale
+  );
+
+  int x2 = roundf(
+    64 + face.x + (x + w) * face.scale
+  );
+
+  int y2 = roundf(
+    32 + face.y + (y + h) * face.scale
+  );
+
+  display.fillRect(
+    x1,
+    y1,
+    x2 - x1,
+    y2 - y1,
+    SSD1306_WHITE
+  );
+}
+
+// =========================================
+// DRAW CREEPER FACE
+// =========================================
+
+void drawFace(Face face) {
+
+  display.clearDisplay();
+
+  float leftHeight = 18 * face.leftEye;
+  float rightHeight = 18 * face.rightEye;
+
+  if (leftHeight < 2) {
+    leftHeight = 2;
+  }
+
+  if (rightHeight < 2) {
+    rightHeight = 2;
+  }
+
+  // LEFT EYE
+
+  drawPart(
+    face,
+    -27,
+    -20 - leftHeight / 2 + face.leftEyeY,
+    18,
+    leftHeight
+  );
+
+  // RIGHT EYE
+
+  drawPart(
+    face,
+    9,
+    -20 - rightHeight / 2 + face.rightEyeY,
+    18,
+    rightHeight
+  );
+
+  // UPPER MOUTH
+
+  drawPart(face, -9, -11, 18, 9);
+
+  // MAIN MOUTH
+
+  drawPart(face, -18, -2, 36, 18);
+
+  // BOTTOM LEFT MOUTH
+
+  drawPart(face, -18, 16, 9, 13);
+
+  // BOTTOM RIGHT MOUTH
+
+  drawPart(face, 9, 16, 9, 13);
+
+  display.display();
+}
+
+// =========================================
+// PIXEL PARTICLES
+// =========================================
+
+const int PARTICLE_SIZE = 3;
+
+void drawParticlePart(
+  int x, int y, int w, int h,
+  float progress
+) {
+
+  for (int dx = 0; dx < w; dx += PARTICLE_SIZE) {
+
+    for (int dy = 0; dy < h; dy += PARTICLE_SIZE) {
+
+      int px = x + dx;
+      int py = y + dy;
+
+      int originalX = 64 + px;
+      int originalY = 32 + py;
+
+      // Give each particle a consistent destination
+
+      long seed =
+        (px + 64) * 37L +
+        (py + 32) * 73L;
+
+      float offsetX = (seed * 13 % 23) - 11;
+      float offsetY = (seed * 7 % 19) - 9;
+
+      float targetX =
+        64 + px * 1.95 + offsetX;
+
+      float targetY =
+        32 + py * 1.15 + offsetY;
+
+      // Keep the particles inside the OLED
+
+      targetX = constrain(targetX, 0.0f, 125.0f);
+      targetY = constrain(targetY, 0.0f, 61.0f);
+
+      // Move particles away or back together
+
+      int finalX = roundf(
+        mixValue(originalX, targetX, progress)
+      );
+
+      int finalY = roundf(
+        mixValue(originalY, targetY, progress)
+      );
+
+      int originalW = min(PARTICLE_SIZE, w - dx);
+      int originalH = min(PARTICLE_SIZE, h - dy);
+
+      int particleW = max(
+        1,
+        (int)roundf(
+          mixValue(originalW, 1, progress)
+        )
+      );
+
+      int particleH = max(
+        1,
+        (int)roundf(
+          mixValue(originalH, 1, progress)
+        )
+      );
+
+      display.fillRect(
+        finalX,
+        finalY,
+        particleW,
+        particleH,
+        SSD1306_WHITE
+      );
+    }
+  }
+}
+
+// =========================================
+// DRAW EXPLOSION
+// =========================================
+
+void drawExplosion(float progress) {
+
+  display.clearDisplay();
+
+  // LEFT EYE
+  drawParticlePart(
+    -27, -29, 18, 18, progress
+  );
+
+  // RIGHT EYE
+  drawParticlePart(
+    9, -29, 18, 18, progress
+  );
+
+  // UPPER MOUTH
+  drawParticlePart(
+    -9, -11, 18, 9, progress
+  );
+
+  // MAIN MOUTH
+  drawParticlePart(
+    -18, -2, 36, 18, progress
+  );
+
+  // BOTTOM LEFT MOUTH
+  drawParticlePart(
+    -18, 16, 9, 13, progress
+  );
+
+  // BOTTOM RIGHT MOUTH
+  drawParticlePart(
+    9, 16, 9, 13, progress
+  );
+
+  display.display();
+}
+
+// =========================================
+// START EXPLOSION
+// =========================================
+
+void startExplosion(unsigned long now) {
+
+  if (exploding) {
+    return;
+  }
+
+  exploding = true;
+
+  explosionStart = now;
+
+  explosionInitialFace = lastFace;
+
+  Serial.println("Creeper charging!");
+}
+
+// =========================================
+// BUTTON CONTROL
+// =========================================
+
+void checkButton(unsigned long now) {
+
+  bool reading = digitalRead(buttonPin);
+
+  static unsigned long lastPrint = 0;
+
+  if (now - lastPrint >= 100) {
+    Serial.println(reading);
+    lastPrint = now;
+  }
+
+  if (reading != lastButton) {
+
+    debounceStart = now;
+
+    lastButton = reading;
+  }
+
+  if (now - debounceStart >= DEBOUNCE_TIME) {
+
+    if (reading != stableButton) {
+
+      stableButton = reading;
+
+      if (stableButton == LOW) {
+
+        startExplosion(now);
+      }
+    }
+  }
+}
+
+// =========================================
+// EXPLOSION ANIMATION
+// =========================================
+
+void updateExplosion(unsigned long now) {
+
+  unsigned long elapsed =
+    now - explosionStart;
+
+  Face neutralFace = {
+    0, 0, 1.0, 1.0, 1.0, 0, 0
+  };
+
+  // ---------------------------------------
+  // PHASE 1: CHARGING
+  // ---------------------------------------
+
+  if (elapsed < CHARGE_TIME) {
+
+    // Gradually return to the normal Creeper face.
+    Face face = blendFaces(
+      explosionInitialFace,
+      neutralFace,
+      elapsed / 250.0f
+    );
+
+    // Minecraft-style blinking. Each interval gets shorter.
+    float progress = elapsed / (float)CHARGE_TIME;
+
+    bool flashOff =
+      (progress >= 350.0f / 1800 && progress < 500.0f / 1800) ||
+      (progress >= 800.0f / 1800 && progress < 950.0f / 1800) ||
+      (progress >= 1180.0f / 1800 && progress < 1330.0f / 1800) ||
+      (progress >= 1530.0f / 1800 && progress < 1680.0f / 1800);
+
+    if (flashOff) {
+      display.clearDisplay();
+      display.display();
+    } else {
+      drawFace(face);
+    }
+
+    return;
+  }
+
+  elapsed -= CHARGE_TIME;
+
+  // ---------------------------------------
+  // PHASE 2: PIXEL EXPLOSION
+  // ---------------------------------------
+
+  if (elapsed < EXPLOSION_TIME) {
+
+    float progress =
+      elapsed / (float)EXPLOSION_TIME;
+
+    // Fast movement followed by deceleration
+
+    float spread =
+      1.0 - powf(1.0 - progress, 3);
+
+    drawExplosion(spread);
+
+    return;
+  }
+
+  elapsed -= EXPLOSION_TIME;
+
+  // ---------------------------------------
+  // PHASE 3: PARTICLES HOLD
+  // ---------------------------------------
+
+  if (elapsed < PARTICLE_HOLD_TIME) {
+
+    drawExplosion(1.0);
+
+    return;
+  }
+
+  elapsed -= PARTICLE_HOLD_TIME;
+
+  // ---------------------------------------
+  // PHASE 4: SMOOTH RESPAWN
+  // ---------------------------------------
+
+  if (elapsed < RESPAWN_TIME) {
+
+    float progress =
+      elapsed / (float)RESPAWN_TIME;
+
+    float spread = 1.0 - smooth(progress);
+
+    // All particles return to their
+    // original positions
+
+    drawExplosion(spread);
+
+    return;
+  }
+
+  // ---------------------------------------
+  // PHASE 5: RETURN TO NORMAL
+  // ---------------------------------------
+
+  exploding = false;
+
+  currentAnimation = IDLE;
+
+  animationStart = now;
+
+  lastFace = getFace(IDLE, 0);
+
+  drawFace(lastFace);
+
+  Serial.println("Creeper respawned!");
+}
+
+// =========================================
+// SETUP
+// =========================================
+
+void setup() {
+
+  Serial.begin(9600);
+
+  pinMode(buttonPin, INPUT_PULLUP);
+
+  if (!display.begin(
+        SSD1306_SWITCHCAPVCC, 0x3C)) {
+
+    Serial.println("OLED not found!");
+
+    while (true) {
+      delay(100);
+    }
+  }
+
+  display.clearDisplay();
+
+  animationStart = millis();
+
+  lastFace = getFace(IDLE, 0);
+
+  drawFace(lastFace);
+}
+
+// =========================================
+// MAIN LOOP
+// =========================================
+
+void loop() {
+
+  unsigned long now = millis();
+
+  // Always check the button
+
+  checkButton(now);
+
+  // Frame rate control
+
+  if (now - lastFrame < FRAME_TIME) {
+    return;
+  }
+
+  lastFrame = now;
+
+  // Explosion has priority over
+  // all normal animations
+
+  if (exploding) {
+
+    updateExplosion(now);
+
+    return;
+  }
+
+  // Normal animation system
+
+  unsigned long elapsed =
+    now - animationStart;
+
+  const unsigned long totalTime =
+    ANIMATION_TIME + TRANSITION_TIME;
+
+  while (elapsed >= totalTime) {
+
+    currentAnimation++;
+
+    if (currentAnimation >= ANIMATION_COUNT) {
+
+      currentAnimation = IDLE;
+    }
+
+    animationStart += totalTime;
+
+    elapsed = now - animationStart;
+  }
+
+  Face face;
+
+  // Play current animation
+
+  if (elapsed < ANIMATION_TIME) {
+
+    float seconds = elapsed / 1000.0;
+
+    face = getFace(
+      currentAnimation,
+      seconds
+    );
+  }
+
+  // Smooth animation transition
+
+  else {
+
+    int nextAnimation =
+      (currentAnimation + 1) % ANIMATION_COUNT;
+
+    float progress =
+      (elapsed - ANIMATION_TIME) /
+      (float)TRANSITION_TIME;
+
+    Face currentFace = getFace(
+      currentAnimation,
+      ANIMATION_TIME / 1000.0
+    );
+
+    Face nextFace = getFace(
+      nextAnimation,
+      0
+    );
+
+    face = blendFaces(
+      currentFace,
+      nextFace,
+      progress
+    );
+  }
+
+  lastFace = face;
+
+  drawFace(face);
+
+}
